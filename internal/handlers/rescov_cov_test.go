@@ -50,6 +50,9 @@ type rescovDB struct {
 	// modality steers the inference modality a scanned model row carries —
 	// the ADR-083 axis, which decides whether the image is required.
 	modality  string
+	// inferenceEngine does the same for the model's engine column: the
+	// diffusion tests need an sglang row, the default scan is not one.
+	inferenceEngine string
 	errOn     map[string]error
 	errAt     map[string]int // fail only the Nth call of that query
 	noRowsOn  map[string]bool
@@ -146,6 +149,10 @@ func (db *rescovDB) QueryRow(_ context.Context, sql string, args ...any) pgx.Row
 func rescovFill(db *rescovDB, dest any, zero bool) error {
 	if d, ok := dest.(*store.InferenceModality); ok && db.modality != "" {
 		*d = store.InferenceModality(db.modality)
+		return nil
+	}
+	if d, ok := dest.(*store.InferenceEngine); ok && db.inferenceEngine != "" {
+		*d = store.InferenceEngine(db.inferenceEngine)
 		return nil
 	}
 	if d, ok := dest.(**store.DbEngine); ok && db.engine != "" {

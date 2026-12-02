@@ -574,3 +574,154 @@ func TestModelscovOmniModality(t *testing.T) {
 		}
 	})
 }
+
+// The diffusion modality (ADR-084): SGLang's alone, no managed key, and the
+// knobs its server refuses are refused here by field name.
+func TestModelscovDiffusionModality(t *testing.T) {
+	create := func(t *testing.T, body string, want int) (*httptest.ResponseRecorder, *rescovDB) {
+		t.Helper()
+		a, db := rescovAPI(t)
+		rec := httptest.NewRecorder()
+		a.CreateModel(rec, rescovReq(http.MethodPost, "/models", body), api.CreateModelParams{})
+		rescovWant(t, rec, want)
+		return rec, db
+	}
+	base := func(engine string) string {
+		return `{"name":"flux","engine":"` + engine + `","modality":"diffusion","model_id":"black-forest-labs/FLUX.1-dev","project_uuid":"` +
+			fixtureUUID + `","environment_uuid":"` + fixtureUUID + `","server_uuid":"` + fixtureUUID + `","published_port":18002`
+	}
+
+	t.Run("an sglang diffusion model is created without a key and without an image", func(t *testing.T) {
+		_, db := create(t, base("sglang")+`}`, http.StatusCreated)
+		var modality store.InferenceModality
+		var keys [][]byte
+		for _, arg := range db.lastArgs["CreateModelRow"] {
+			switch v := arg.(type) {
+			case store.InferenceModality:
+				modality = v
+			case []byte:
+				keys = append(keys, v)
+			}
+		}
+		if modality != store.InferenceModalityDiffusion {
+			t.Fatalf("modality = %q", modality)
+		}
+		// Two bytea columns reach the insert: the flag list and the key.
+		// The key must be NULL — a credential nothing checks is a lie.
+		var sawNilKey bool
+		for _, k := range keys {
+			if k == nil {
+				sawNilKey = true
+			}
+		}
+		if !sawNilKey {
+			t.Fatalf("a diffusion model must carry no key: %v", db.lastArgs["CreateModelRow"])
+		}
+	})
+
+	t.Run("diffusion is refused for vLLM by field name", func(t *testing.T) {
+		rec, db := create(t, base("vllm")+`}`, http.StatusUnprocessableEntity)
+		if len(db.lastArgs["CreateModelRow"]) != 0 {
+			t.Fatal("nothing must reach the insert")
+		}
+		if !strings.Contains(rec.Body.String(), `"modality"`) || !strings.Contains(rec.Body.String(), "omni") {
+			t.Fatalf("the refusal must point at the omni modality: %s", rec.Body.String())
+		}
+	})
+
+	t.Run("the knobs the diffusion server refuses are refused by field name", func(t *testing.T) {
+		for field, value := range map[string]string{
+			"memory_fraction": "0.8", "max_model_len": "4096", "served_model_name": `"flux"`,
+		} {
+			rec, _ := create(t, base("sglang")+`,"`+field+`":`+value+`}`, http.StatusUnprocessableEntity)
+			if !strings.Contains(rec.Body.String(), `"`+field+`"`) || !strings.Contains(rec.Body.String(), "not_supported") {
+				t.Fatalf("%s: the refusal must name the field: %s", field, rec.Body.String())
+			}
+		}
+		// The other typed knobs are the diffusion server's too.
+		create(t, base("sglang")+`,"quantization":"fp8","tensor_parallel_size":2}`, http.StatusCreated)
+	})
+
+	t.Run("an update may not sneak a refused knob onto a diffusion model", func(t *testing.T) {
+		a, db := rescovAPI(t)
+		db.inferenceEngine, db.modality = string(store.InferenceEngineSglang), string(store.InferenceModalityDiffusion)
+		rec := httptest.NewRecorder()
+		a.UpdateModel(rec, rescovReq(http.MethodPatch, "/models/"+fixtureUUID, `{"memory_fraction":0.5}`),
+			fixtureUUID, api.UpdateModelParams{IfMatch: `"1"`})
+		rescovWant(t, rec, http.StatusUnprocessableEntity)
+
+		rec = httptest.NewRecorder()
+		a.UpdateModel(rec, rescovReq(http.MethodPatch, "/models/"+fixtureUUID, `{"quantization":"fp8"}`),
+			fixtureUUID, api.UpdateModelParams{IfMatch: `"1"`})
+		rescovWant(t, rec, http.StatusOK)
+	})
+
+	t.Run("the credentials carry a null key and audit no reveal", func(t *testing.T) {
+		a, db := rescovAPI(t)
+		db.inferenceEngine, db.modality = string(store.InferenceEngineSglang), string(store.InferenceModalityDiffusion)
+		rec := httptest.NewRecorder()
+		a.GetModelCredentials(rec, rescovReq(http.MethodGet, "/models/"+fixtureUUID+"/credentials", ``), fixtureUUID)
+		rescovWant(t, rec, http.StatusOK)
+		var out api.ModelCredentials
+		if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+			t.Fatal(err)
+		}
+		if out.ApiKey != nil || out.Endpoint == "" {
+			t.Fatalf("credentials = %+v, want a null key beside the endpoint", out)
+		}
+		if len(db.lastArgs["InsertAuditEvent"]) != 0 {
+			t.Fatal("no key was revealed, nothing must be audited")
+		}
+	})
+
+	t.Run("the exported command is complete as shown: nothing masked", func(t *testing.T) {
+		a, db := rescovAPI(t)
+		db.inferenceEngine, db.modality = string(store.InferenceEngineSglang), string(store.InferenceModalityDiffusion)
+		db.emptyBytes = true
+		rec := httptest.NewRecorder()
+		a.GetModelCommand(rec, rescovReq(http.MethodGet, "/models/"+fixtureUUID+"/command", ``),
+			fixtureUUID, api.GetModelCommandParams{})
+		rescovWant(t, rec, http.StatusOK)
+		var out api.ModelCommand
+		if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+			t.Fatal(err)
+		}
+		if out.Masked || strings.Contains(out.Command, "****") || strings.Contains(out.Command, "--api-key") ||
+			!strings.HasPrefix(out.Command, "sglang serve --model-path ") || !strings.Contains(out.Command, "--model-type diffusion") {
+			t.Fatalf("command = %+v", out)
+		}
+	})
+
+	t.Run("the preview renders the diffusion runtime, keyless", func(t *testing.T) {
+		a, _ := rescovAPI(t)
+		rec := httptest.NewRecorder()
+		a.PreviewModelCommand(rec, rescovReq(http.MethodPost, "/models/preview-command",
+			`{"engine":"sglang","modality":"diffusion","model_id":"Qwen/Qwen-Image","engine_flags":[{"flag":"--num-gpus","value":"1"}]}`))
+		rescovWant(t, rec, http.StatusOK)
+		body := rec.Body.String()
+		if !strings.Contains(body, "sglang serve --model-path Qwen/Qwen-Image --model-type diffusion --host 0.0.0.0 --port 8000 --num-gpus 1") ||
+			strings.Contains(body, "api-key") {
+			t.Fatalf("preview = %s", body)
+		}
+		rec = httptest.NewRecorder()
+		a.PreviewModelCommand(rec, rescovReq(http.MethodPost, "/models/preview-command",
+			`{"engine":"vllm","modality":"diffusion","model_id":"Qwen/Qwen-Image"}`))
+		rescovWant(t, rec, http.StatusUnprocessableEntity)
+	})
+
+	t.Run("the import reads the marker into the modality", func(t *testing.T) {
+		a, _ := rescovAPI(t)
+		rec := httptest.NewRecorder()
+		a.ParseModelCommand(rec, rescovReq(http.MethodPost, "/models/parse-command",
+			`{"command":"sglang serve --model-path Qwen/Qwen-Image --model-type diffusion --port 30010"}`))
+		rescovWant(t, rec, http.StatusOK)
+		var out api.ModelParseResult
+		if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+			t.Fatal(err)
+		}
+		if out.Engine != api.ModelParseResultEngineSglang || out.Modality != api.ModelParseResultModalityDiffusion ||
+			out.ModelId != "Qwen/Qwen-Image" || len(out.EngineFlags) != 0 {
+			t.Fatalf("parsed = %+v", out)
+		}
+	})
+}

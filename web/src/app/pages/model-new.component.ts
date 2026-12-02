@@ -103,8 +103,18 @@ type HubModel = components['schemas']['HubModel'];
                 >
                   <option value="text">Text</option>
                   <option value="omni">Omni (speech, audio, image, video)</option>
+                  <option value="diffusion" [disabled]="engine !== 'sglang'">
+                    Diffusion (image & video generation — SGLang)
+                  </option>
                 </select>
               </div>
+              @if (modality === 'diffusion') {
+                <span class="akd-field__hint">
+                  SGLang-Diffusion serves <code>/v1/images/generations</code> and
+                  <code>/v1/videos</code>. Its server has no API key — protect the endpoint with a
+                  wall — and takes no served name, max model len or memory fraction (ADR-084).
+                </span>
+              }
             </div>
             <div class="akd-field grow">
               <label class="akd-field__label" for="mo-name">Name</label>
@@ -193,34 +203,36 @@ type HubModel = components['schemas']['HubModel'];
                 [disabled]="busy()"
               />
             </div>
-            <div class="akd-field">
-              <label class="akd-field__label" for="mo-maxlen">Max model len</label>
-              <input
-                id="mo-maxlen"
-                name="maxModelLen"
-                class="akd-input"
-                type="number"
-                min="1"
-                placeholder="auto"
-                [(ngModel)]="maxModelLen"
-                [disabled]="busy()"
-              />
-            </div>
-            <div class="akd-field">
-              <label class="akd-field__label" for="mo-mem">Memory fraction</label>
-              <input
-                id="mo-mem"
-                name="memoryFraction"
-                class="akd-input"
-                type="number"
-                step="0.01"
-                min="0.01"
-                max="1"
-                placeholder="engine default"
-                [(ngModel)]="memoryFraction"
-                [disabled]="busy()"
-              />
-            </div>
+            @if (modality !== 'diffusion') {
+              <div class="akd-field">
+                <label class="akd-field__label" for="mo-maxlen">Max model len</label>
+                <input
+                  id="mo-maxlen"
+                  name="maxModelLen"
+                  class="akd-input"
+                  type="number"
+                  min="1"
+                  placeholder="auto"
+                  [(ngModel)]="maxModelLen"
+                  [disabled]="busy()"
+                />
+              </div>
+              <div class="akd-field">
+                <label class="akd-field__label" for="mo-mem">Memory fraction</label>
+                <input
+                  id="mo-mem"
+                  name="memoryFraction"
+                  class="akd-input"
+                  type="number"
+                  step="0.01"
+                  min="0.01"
+                  max="1"
+                  placeholder="engine default"
+                  [(ngModel)]="memoryFraction"
+                  [disabled]="busy()"
+                />
+              </div>
+            }
             <div class="akd-field">
               <label class="akd-field__label" for="mo-tp">Tensor parallel</label>
               <input
@@ -481,9 +493,11 @@ export class ModelNewComponent {
   );
 
   protected engine: 'vllm' | 'sglang' = 'vllm';
-  // The second axis (ADR-083): the engine spells the flags, the modality
-  // decides which program is started — and omni has no image to default to.
-  protected modality: 'text' | 'omni' = 'text';
+  // The second axis (ADR-083, ADR-084): the engine spells the flags, the
+  // modality decides which program is started — omni has no image to default
+  // to, diffusion is SGLang's alone and takes neither a key nor the two
+  // memory knobs.
+  protected modality: 'text' | 'omni' | 'diffusion' = 'text';
   protected image = '';
   protected name = '';
   protected modelId = '';
@@ -519,6 +533,7 @@ export class ModelNewComponent {
 
   protected valid(): boolean {
     if (this.modality === 'omni' && !this.image.trim()) return false;
+    if (this.modality === 'diffusion' && this.engine !== 'sglang') return false;
     return !!(
       this.name.trim() &&
       this.modelId.trim() &&
@@ -644,9 +659,9 @@ export class ModelNewComponent {
         model_id: this.modelId.trim(),
         served_model_name: null,
         quantization: this.quantization.trim() || null,
-        max_model_len: this.maxModelLen,
+        max_model_len: this.modality === 'diffusion' ? null : this.maxModelLen,
         tensor_parallel_size: this.tensorParallel > 1 ? this.tensorParallel : null,
-        memory_fraction: this.memoryFraction,
+        memory_fraction: this.modality === 'diffusion' ? null : this.memoryFraction,
         engine_flags: this.cleanFlags(),
       });
       this.preview.set(res.command);
@@ -667,9 +682,9 @@ export class ModelNewComponent {
         image: this.image.trim() || null,
         model_id: this.modelId.trim(),
         quantization: this.quantization.trim() || null,
-        max_model_len: this.maxModelLen,
+        max_model_len: this.modality === 'diffusion' ? null : this.maxModelLen,
         tensor_parallel_size: this.tensorParallel,
-        memory_fraction: this.memoryFraction,
+        memory_fraction: this.modality === 'diffusion' ? null : this.memoryFraction,
         engine_flags: this.cleanFlags(),
         project_uuid: this.projectUuid,
         environment_uuid: this.environmentUuid,

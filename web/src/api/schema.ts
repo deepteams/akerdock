@@ -3328,7 +3328,7 @@ export interface paths {
         };
         /**
          * The endpoint API key
-         * @description The managed key (ADR-080 §2), readable because being put into a client's configuration is its purpose — the databases-credentials precedent, audited on every read.
+         * @description The managed key (ADR-080 §2), readable because being put into a client's configuration is its purpose — the databases-credentials precedent, audited on every read. A diffusion model has no key (ADR-084 §4): `api_key` is null, nothing is audited.
          */
         get: operations["getModelCredentials"];
         put?: never;
@@ -5418,11 +5418,11 @@ export interface components {
             /** @enum {string} */
             engine: "vllm" | "sglang";
             /**
-             * @description Serving modality (ADR-083). `text` is the engine's own server; `omni` is its omni sibling (vLLM-Omni, SGLang-Omni) for speech, audio, image and video models. The engine still decides every flag spelling; the modality decides the invocation, requires an explicit `image`, and is immutable after creation.
+             * @description Serving modality (ADR-083, ADR-084). `text` is the engine's own server; `omni` is its omni sibling (vLLM-Omni, SGLang-Omni) for speech, audio, image and video models, and requires an explicit `image`; `diffusion` (SGLang only) is SGLang-Diffusion — image and video generation behind the same `sglang serve`, served on `/v1/images/generations` and `/v1/videos`. The engine still decides every flag spelling; the modality decides the invocation and is immutable after creation. A diffusion server implements no API key (the endpoint is protected by walls alone) and refuses `served_model_name`, `max_model_len` and `memory_fraction`, so those are refused by field name.
              * @default text
              * @enum {string}
              */
-            modality: "text" | "omni";
+            modality: "text" | "omni" | "diffusion";
             /** @description Hugging Face model reference. */
             model_id: string;
             served_model_name?: string | null;
@@ -5476,11 +5476,11 @@ export interface components {
             /** @enum {string} */
             engine: "vllm" | "sglang";
             /**
-             * @description Serving modality (ADR-083). `text` is the engine's own server; `omni` is its omni sibling (vLLM-Omni, SGLang-Omni) for speech, audio, image and video models. The engine still decides every flag spelling; the modality decides the invocation, requires an explicit `image`, and is immutable after creation.
+             * @description Serving modality (ADR-083, ADR-084). `text` is the engine's own server; `omni` is its omni sibling (vLLM-Omni, SGLang-Omni) for speech, audio, image and video models, and requires an explicit `image`; `diffusion` (SGLang only) is SGLang-Diffusion — image and video generation behind the same `sglang serve`, served on `/v1/images/generations` and `/v1/videos`. The engine still decides every flag spelling; the modality decides the invocation and is immutable after creation. A diffusion server implements no API key (the endpoint is protected by walls alone) and refuses `served_model_name`, `max_model_len` and `memory_fraction`, so those are refused by field name.
              * @default text
              * @enum {string}
              */
-            modality: "text" | "omni";
+            modality: "text" | "omni" | "diffusion";
             model_id: string;
             served_model_name?: string | null;
             quantization?: string | null;
@@ -5531,18 +5531,19 @@ export interface components {
             masked: boolean;
         };
         ModelCredentials: {
-            api_key: string;
+            /** @description The managed key — null for a diffusion model, whose server implements no authentication (ADR-084 §4): put a wall in front of the endpoint instead. */
+            api_key: string | null;
             endpoint: string;
         };
         ModelCommandPreviewRequest: {
             /** @enum {string} */
             engine: "vllm" | "sglang";
             /**
-             * @description Serving modality (ADR-083). `text` is the engine's own server; `omni` is its omni sibling (vLLM-Omni, SGLang-Omni) for speech, audio, image and video models. The engine still decides every flag spelling; the modality decides the invocation, requires an explicit `image`, and is immutable after creation.
+             * @description Serving modality (ADR-083, ADR-084). `text` is the engine's own server; `omni` is its omni sibling (vLLM-Omni, SGLang-Omni) for speech, audio, image and video models, and requires an explicit `image`; `diffusion` (SGLang only) is SGLang-Diffusion — image and video generation behind the same `sglang serve`, served on `/v1/images/generations` and `/v1/videos`. The engine still decides every flag spelling; the modality decides the invocation and is immutable after creation. A diffusion server implements no API key (the endpoint is protected by walls alone) and refuses `served_model_name`, `max_model_len` and `memory_fraction`, so those are refused by field name.
              * @default text
              * @enum {string}
              */
-            modality: "text" | "omni";
+            modality: "text" | "omni" | "diffusion";
             model_id: string;
             served_model_name?: string | null;
             quantization?: string | null;
@@ -5556,11 +5557,11 @@ export interface components {
             /** @enum {string} */
             engine: "vllm" | "sglang";
             /**
-             * @description Serving modality (ADR-083). `text` is the engine's own server; `omni` is its omni sibling (vLLM-Omni, SGLang-Omni) for speech, audio, image and video models. The engine still decides every flag spelling; the modality decides the invocation, requires an explicit `image`, and is immutable after creation.
+             * @description Serving modality (ADR-083, ADR-084). `text` is the engine's own server; `omni` is its omni sibling (vLLM-Omni, SGLang-Omni) for speech, audio, image and video models, and requires an explicit `image`; `diffusion` (SGLang only) is SGLang-Diffusion — image and video generation behind the same `sglang serve`, served on `/v1/images/generations` and `/v1/videos`. The engine still decides every flag spelling; the modality decides the invocation and is immutable after creation. A diffusion server implements no API key (the endpoint is protected by walls alone) and refuses `served_model_name`, `max_model_len` and `memory_fraction`, so those are refused by field name.
              * @default text
              * @enum {string}
              */
-            modality: "text" | "omni";
+            modality: "text" | "omni" | "diffusion";
             model_id: string;
             served_model_name?: string | null;
             quantization?: string | null;

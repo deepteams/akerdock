@@ -113,6 +113,35 @@ func engineFlagsFromAPI(in *[]api.EngineFlag) []inference.Flag {
 	return flags
 }
 
+// modalityMessage names the refusal of a pair the runtime table has no cell
+// for — a value outside the enum, or diffusion asked of vLLM, whose image
+// and video models are served by vLLM-Omni (ADR-084 §1).
+func modalityMessage(m inference.Modality) string {
+	if m == inference.ModalityDiffusion {
+		return "diffusion is served by SGLang only — for vLLM, image and video models are the omni modality"
+	}
+	return "modality must be text, omni or diffusion"
+}
+
+// refusedKnobSet reports whether the refused knob is present in a body.
+func refusedKnobSet(knob string, served, maxLen, memFrac bool) bool {
+	switch knob {
+	case inference.KnobServedModelName:
+		return served
+	case inference.KnobMaxModelLen:
+		return maxLen
+	case inference.KnobMemoryFraction:
+		return memFrac
+	}
+	return false
+}
+
+// refusedKnobMessage is the refusal the API surfaces: the server's own
+// verdict, not the platform's taste (ADR-084 §3).
+func refusedKnobMessage(knob string, m inference.Modality) string {
+	return fmt.Sprintf("%s is not accepted by the %s server, which refuses flags it does not know", knob, m)
+}
+
 // modalityOrText reads an optional modality off a request body: absent means
 // what the column defaults to (ADR-083 §1). Generic because the contract
 // spells one enum per schema and they are the same two values.
@@ -253,8 +282,16 @@ func (a *API) CreateModel(w http.ResponseWriter, r *http.Request, params api.Cre
 		details = append(details, api.ErrorDetail{Field: ptr("engine"), Code: ptr("out_of_range"), Message: "engine must be vllm or sglang"})
 	}
 	modality := modalityOrText(body.Modality)
-	if modality != inference.ModalityText && modality != inference.ModalityOmni {
-		details = append(details, api.ErrorDetail{Field: ptr("modality"), Code: ptr("out_of_range"), Message: "modality must be text or omni"})
+	if !inference.Supported(inference.Engine(body.Engine), modality) {
+		details = append(details, api.ErrorDetail{Field: ptr("modality"), Code: ptr("out_of_range"), Message: modalityMessage(modality)})
+	}
+	// A knob the runtime's server refuses is refused here by field name
+	// (ADR-084 §3): a stored value the renderer must hide is a configuration
+	// that lies to the form.
+	for _, knob := range inference.Refuses(inference.Engine(body.Engine), modality) {
+		if refusedKnobSet(knob, body.ServedModelName != nil, body.MaxModelLen != nil, body.MemoryFraction != nil) {
+			details = append(details, api.ErrorDetail{Field: ptr(knob), Code: ptr("not_supported"), Message: refusedKnobMessage(knob, modality)})
+		}
 	}
 	// An omni runtime has no image the platform could pin (ADR-083 §4): the
 	// override is required rather than defaulted to something that rots.
@@ -323,22 +360,27 @@ func (a *API) CreateModel(w http.ResponseWriter, r *http.Request, params api.Cre
 		port = next
 	}
 
-	apiKey, err := generatePassword()
-	if err != nil {
-		a.internalError(w, r, "create model", err)
-		return
-	}
-	apiKey = "akm_" + apiKey
-
 	u, err := pguuid.New()
 	if err != nil {
 		a.internalError(w, r, "create model", err)
 		return
 	}
-	enc, err := a.Keyring.Encrypt("models", "api_key_enc", pguuid.String(u), []byte(apiKey))
-	if err != nil {
-		a.internalError(w, r, "create model", err)
-		return
+	// The managed key exists to be checked by the engine (ADR-080 §2). A
+	// server that implements none gets none — NULL by CHECK — rather than
+	// a credential the dashboard would show and nothing would honour
+	// (ADR-084 §4).
+	var enc []byte
+	if !inference.Unauthenticated(inference.Engine(body.Engine), modality) {
+		apiKey, err := generatePassword()
+		if err != nil {
+			a.internalError(w, r, "create model", err)
+			return
+		}
+		enc, err = a.Keyring.Encrypt("models", "api_key_enc", pguuid.String(u), []byte("akm_"+apiKey))
+		if err != nil {
+			a.internalError(w, r, "create model", err)
+			return
+		}
 	}
 	flagsJSON, err := json.Marshal(flags)
 	if err != nil {
@@ -476,6 +518,15 @@ func (a *API) UpdateModel(w http.ResponseWriter, r *http.Request, modelUuid api.
 	next := row.Model
 	if body.ModelId != nil && strings.TrimSpace(*body.ModelId) != "" {
 		next.ModelID = strings.TrimSpace(*body.ModelId)
+	}
+	for _, knob := range inference.Refuses(inference.Engine(row.Model.Engine), inference.Modality(row.Model.Modality)) {
+		if refusedKnobSet(knob, body.ServedModelName != nil, body.MaxModelLen != nil, body.MemoryFraction != nil) {
+			httpapi.WriteValidationError(w, r, []api.ErrorDetail{{
+				Field: ptr(knob), Code: ptr("not_supported"),
+				Message: refusedKnobMessage(knob, inference.Modality(row.Model.Modality)),
+			}})
+			return
+		}
 	}
 	if patch.Has("served_model_name") {
 		next.ServedModelName = body.ServedModelName
@@ -933,7 +984,12 @@ func (a *API) GetModelCommand(w http.ResponseWriter, r *http.Request, modelUuid 
 		a.internalError(w, r, "render command", err)
 		return
 	}
-	if reveal {
+	switch {
+	case inference.Unauthenticated(cfg.Engine, cfg.Modality):
+		// A diffusion model has no key (ADR-084 §4): nothing to mask, nothing
+		// to reveal, nothing to audit — the command is complete as shown.
+		key, masked = "", false
+	case reveal:
 		plain, err := a.Keyring.Decrypt("models", "api_key_enc", uuidString(row.Resource.Uuid), row.Model.ApiKeyEnc)
 		if err != nil {
 			a.internalError(w, r, "reveal command", err)
@@ -959,6 +1015,13 @@ func (a *API) GetModelCredentials(w http.ResponseWriter, r *http.Request, modelU
 	if !ok {
 		return
 	}
+	// A diffusion model has no key to reveal (ADR-084 §4): the endpoint is
+	// still the operator's to read, the key is null, and no reveal is
+	// audited because none happened.
+	if inference.Unauthenticated(inference.Engine(row.Model.Engine), inference.Modality(row.Model.Modality)) {
+		httpapi.WriteJSON(w, http.StatusOK, api.ModelCredentials{Endpoint: modelEndpoint(modelRowFromGet(row))})
+		return
+	}
 	plain, err := a.Keyring.Decrypt("models", "api_key_enc", uuidString(row.Resource.Uuid), row.Model.ApiKeyEnc)
 	if err != nil {
 		a.internalError(w, r, "model credentials", err)
@@ -966,7 +1029,7 @@ func (a *API) GetModelCredentials(w http.ResponseWriter, r *http.Request, modelU
 	}
 	a.recordAudit(r, id, "model.credentials.reveal", "model", row.Resource.Uuid)
 	httpapi.WriteJSON(w, http.StatusOK, api.ModelCredentials{
-		ApiKey: string(plain), Endpoint: modelEndpoint(modelRowFromGet(row)),
+		ApiKey: ptr(string(plain)), Endpoint: modelEndpoint(modelRowFromGet(row)),
 	})
 }
 
@@ -988,6 +1051,12 @@ func (a *API) PreviewModelCommand(w http.ResponseWriter, r *http.Request) {
 		httpapi.WriteValidationError(w, r, []api.ErrorDetail{{
 			Field: ptr("engine"), Code: ptr("required"),
 			Message: "engine (vllm|sglang) and model_id are required",
+		}})
+		return
+	}
+	if !inference.Supported(inference.Engine(body.Engine), modalityOrText(body.Modality)) {
+		httpapi.WriteValidationError(w, r, []api.ErrorDetail{{
+			Field: ptr("modality"), Code: ptr("out_of_range"), Message: modalityMessage(modalityOrText(body.Modality)),
 		}})
 		return
 	}

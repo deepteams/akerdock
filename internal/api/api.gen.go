@@ -1206,13 +1206,16 @@ func (e ModelEngine) Valid() bool {
 
 // Defines values for ModelModality.
 const (
-	ModelModalityOmni ModelModality = "omni"
-	ModelModalityText ModelModality = "text"
+	ModelModalityDiffusion ModelModality = "diffusion"
+	ModelModalityOmni      ModelModality = "omni"
+	ModelModalityText      ModelModality = "text"
 )
 
 // Valid indicates whether the value is a known member of the ModelModality enum.
 func (e ModelModality) Valid() bool {
 	switch e {
+	case ModelModalityDiffusion:
+		return true
 	case ModelModalityOmni:
 		return true
 	case ModelModalityText:
@@ -1242,13 +1245,16 @@ func (e ModelCommandPreviewRequestEngine) Valid() bool {
 
 // Defines values for ModelCommandPreviewRequestModality.
 const (
-	ModelCommandPreviewRequestModalityOmni ModelCommandPreviewRequestModality = "omni"
-	ModelCommandPreviewRequestModalityText ModelCommandPreviewRequestModality = "text"
+	ModelCommandPreviewRequestModalityDiffusion ModelCommandPreviewRequestModality = "diffusion"
+	ModelCommandPreviewRequestModalityOmni      ModelCommandPreviewRequestModality = "omni"
+	ModelCommandPreviewRequestModalityText      ModelCommandPreviewRequestModality = "text"
 )
 
 // Valid indicates whether the value is a known member of the ModelCommandPreviewRequestModality enum.
 func (e ModelCommandPreviewRequestModality) Valid() bool {
 	switch e {
+	case ModelCommandPreviewRequestModalityDiffusion:
+		return true
 	case ModelCommandPreviewRequestModalityOmni:
 		return true
 	case ModelCommandPreviewRequestModalityText:
@@ -1278,13 +1284,16 @@ func (e ModelCreateEngine) Valid() bool {
 
 // Defines values for ModelCreateModality.
 const (
-	ModelCreateModalityOmni ModelCreateModality = "omni"
-	ModelCreateModalityText ModelCreateModality = "text"
+	ModelCreateModalityDiffusion ModelCreateModality = "diffusion"
+	ModelCreateModalityOmni      ModelCreateModality = "omni"
+	ModelCreateModalityText      ModelCreateModality = "text"
 )
 
 // Valid indicates whether the value is a known member of the ModelCreateModality enum.
 func (e ModelCreateModality) Valid() bool {
 	switch e {
+	case ModelCreateModalityDiffusion:
+		return true
 	case ModelCreateModalityOmni:
 		return true
 	case ModelCreateModalityText:
@@ -1314,13 +1323,16 @@ func (e ModelParseResultEngine) Valid() bool {
 
 // Defines values for ModelParseResultModality.
 const (
-	ModelParseResultModalityOmni ModelParseResultModality = "omni"
-	ModelParseResultModalityText ModelParseResultModality = "text"
+	ModelParseResultModalityDiffusion ModelParseResultModality = "diffusion"
+	ModelParseResultModalityOmni      ModelParseResultModality = "omni"
+	ModelParseResultModalityText      ModelParseResultModality = "text"
 )
 
 // Valid indicates whether the value is a known member of the ModelParseResultModality enum.
 func (e ModelParseResultModality) Valid() bool {
 	switch e {
+	case ModelParseResultModalityDiffusion:
+		return true
 	case ModelParseResultModalityOmni:
 		return true
 	case ModelParseResultModalityText:
@@ -4597,7 +4609,7 @@ type Model struct {
 	MaxModelLen     *int          `json:"max_model_len,omitempty"`
 	MemoryFraction  *float64      `json:"memory_fraction,omitempty"`
 
-	// Modality Serving modality (ADR-083). `text` is the engine's own server; `omni` is its omni sibling (vLLM-Omni, SGLang-Omni) for speech, audio, image and video models. The engine still decides every flag spelling; the modality decides the invocation, requires an explicit `image`, and is immutable after creation.
+	// Modality Serving modality (ADR-083, ADR-084). `text` is the engine's own server; `omni` is its omni sibling (vLLM-Omni, SGLang-Omni) for speech, audio, image and video models, and requires an explicit `image`; `diffusion` (SGLang only) is SGLang-Diffusion — image and video generation behind the same `sglang serve`, served on `/v1/images/generations` and `/v1/videos`. The engine still decides every flag spelling; the modality decides the invocation and is immutable after creation. A diffusion server implements no API key (the endpoint is protected by walls alone) and refuses `served_model_name`, `max_model_len` and `memory_fraction`, so those are refused by field name.
 	Modality   ModelModality `json:"modality"`
 	ModelId    string        `json:"model_id"`
 	Name       string        `json:"name"`
@@ -4625,7 +4637,7 @@ type Model struct {
 // ModelEngine defines model for Model.Engine.
 type ModelEngine string
 
-// ModelModality Serving modality (ADR-083). `text` is the engine's own server; `omni` is its omni sibling (vLLM-Omni, SGLang-Omni) for speech, audio, image and video models. The engine still decides every flag spelling; the modality decides the invocation, requires an explicit `image`, and is immutable after creation.
+// ModelModality Serving modality (ADR-083, ADR-084). `text` is the engine's own server; `omni` is its omni sibling (vLLM-Omni, SGLang-Omni) for speech, audio, image and video models, and requires an explicit `image`; `diffusion` (SGLang only) is SGLang-Diffusion — image and video generation behind the same `sglang serve`, served on `/v1/images/generations` and `/v1/videos`. The engine still decides every flag spelling; the modality decides the invocation and is immutable after creation. A diffusion server implements no API key (the endpoint is protected by walls alone) and refuses `served_model_name`, `max_model_len` and `memory_fraction`, so those are refused by field name.
 type ModelModality string
 
 // ModelCommand defines model for ModelCommand.
@@ -4644,7 +4656,7 @@ type ModelCommandPreviewRequest struct {
 	MaxModelLen    *int                             `json:"max_model_len,omitempty"`
 	MemoryFraction *float64                         `json:"memory_fraction,omitempty"`
 
-	// Modality Serving modality (ADR-083). `text` is the engine's own server; `omni` is its omni sibling (vLLM-Omni, SGLang-Omni) for speech, audio, image and video models. The engine still decides every flag spelling; the modality decides the invocation, requires an explicit `image`, and is immutable after creation.
+	// Modality Serving modality (ADR-083, ADR-084). `text` is the engine's own server; `omni` is its omni sibling (vLLM-Omni, SGLang-Omni) for speech, audio, image and video models, and requires an explicit `image`; `diffusion` (SGLang only) is SGLang-Diffusion — image and video generation behind the same `sglang serve`, served on `/v1/images/generations` and `/v1/videos`. The engine still decides every flag spelling; the modality decides the invocation and is immutable after creation. A diffusion server implements no API key (the endpoint is protected by walls alone) and refuses `served_model_name`, `max_model_len` and `memory_fraction`, so those are refused by field name.
 	Modality           *ModelCommandPreviewRequestModality `json:"modality,omitempty"`
 	ModelId            string                              `json:"model_id"`
 	Quantization       *string                             `json:"quantization,omitempty"`
@@ -4655,7 +4667,7 @@ type ModelCommandPreviewRequest struct {
 // ModelCommandPreviewRequestEngine defines model for ModelCommandPreviewRequest.Engine.
 type ModelCommandPreviewRequestEngine string
 
-// ModelCommandPreviewRequestModality Serving modality (ADR-083). `text` is the engine's own server; `omni` is its omni sibling (vLLM-Omni, SGLang-Omni) for speech, audio, image and video models. The engine still decides every flag spelling; the modality decides the invocation, requires an explicit `image`, and is immutable after creation.
+// ModelCommandPreviewRequestModality Serving modality (ADR-083, ADR-084). `text` is the engine's own server; `omni` is its omni sibling (vLLM-Omni, SGLang-Omni) for speech, audio, image and video models, and requires an explicit `image`; `diffusion` (SGLang only) is SGLang-Diffusion — image and video generation behind the same `sglang serve`, served on `/v1/images/generations` and `/v1/videos`. The engine still decides every flag spelling; the modality decides the invocation and is immutable after creation. A diffusion server implements no API key (the endpoint is protected by walls alone) and refuses `served_model_name`, `max_model_len` and `memory_fraction`, so those are refused by field name.
 type ModelCommandPreviewRequestModality string
 
 // ModelCreate defines model for ModelCreate.
@@ -4677,7 +4689,7 @@ type ModelCreate struct {
 	// MemoryFraction The one memory knob (ADR-080 §1), rendered as the engine's own flag — --gpu-memory-utilization on vLLM, --mem-fraction-static on SGLang. Null uses the engine default.
 	MemoryFraction *float64 `json:"memory_fraction,omitempty"`
 
-	// Modality Serving modality (ADR-083). `text` is the engine's own server; `omni` is its omni sibling (vLLM-Omni, SGLang-Omni) for speech, audio, image and video models. The engine still decides every flag spelling; the modality decides the invocation, requires an explicit `image`, and is immutable after creation.
+	// Modality Serving modality (ADR-083, ADR-084). `text` is the engine's own server; `omni` is its omni sibling (vLLM-Omni, SGLang-Omni) for speech, audio, image and video models, and requires an explicit `image`; `diffusion` (SGLang only) is SGLang-Diffusion — image and video generation behind the same `sglang serve`, served on `/v1/images/generations` and `/v1/videos`. The engine still decides every flag spelling; the modality decides the invocation and is immutable after creation. A diffusion server implements no API key (the endpoint is protected by walls alone) and refuses `served_model_name`, `max_model_len` and `memory_fraction`, so those are refused by field name.
 	Modality *ModelCreateModality `json:"modality,omitempty"`
 
 	// ModelId Hugging Face model reference.
@@ -4699,13 +4711,14 @@ type ModelCreate struct {
 // ModelCreateEngine defines model for ModelCreate.Engine.
 type ModelCreateEngine string
 
-// ModelCreateModality Serving modality (ADR-083). `text` is the engine's own server; `omni` is its omni sibling (vLLM-Omni, SGLang-Omni) for speech, audio, image and video models. The engine still decides every flag spelling; the modality decides the invocation, requires an explicit `image`, and is immutable after creation.
+// ModelCreateModality Serving modality (ADR-083, ADR-084). `text` is the engine's own server; `omni` is its omni sibling (vLLM-Omni, SGLang-Omni) for speech, audio, image and video models, and requires an explicit `image`; `diffusion` (SGLang only) is SGLang-Diffusion — image and video generation behind the same `sglang serve`, served on `/v1/images/generations` and `/v1/videos`. The engine still decides every flag spelling; the modality decides the invocation and is immutable after creation. A diffusion server implements no API key (the endpoint is protected by walls alone) and refuses `served_model_name`, `max_model_len` and `memory_fraction`, so those are refused by field name.
 type ModelCreateModality string
 
 // ModelCredentials defines model for ModelCredentials.
 type ModelCredentials struct {
-	ApiKey   string `json:"api_key"`
-	Endpoint string `json:"endpoint"`
+	// ApiKey The managed key — null for a diffusion model, whose server implements no authentication (ADR-084 §4): put a wall in front of the endpoint instead.
+	ApiKey   *string `json:"api_key"`
+	Endpoint string  `json:"endpoint"`
 }
 
 // ModelParseResult defines model for ModelParseResult.
@@ -4715,7 +4728,7 @@ type ModelParseResult struct {
 	MaxModelLen    *int                   `json:"max_model_len,omitempty"`
 	MemoryFraction *float64               `json:"memory_fraction,omitempty"`
 
-	// Modality Serving modality (ADR-083). `text` is the engine's own server; `omni` is its omni sibling (vLLM-Omni, SGLang-Omni) for speech, audio, image and video models. The engine still decides every flag spelling; the modality decides the invocation, requires an explicit `image`, and is immutable after creation.
+	// Modality Serving modality (ADR-083, ADR-084). `text` is the engine's own server; `omni` is its omni sibling (vLLM-Omni, SGLang-Omni) for speech, audio, image and video models, and requires an explicit `image`; `diffusion` (SGLang only) is SGLang-Diffusion — image and video generation behind the same `sglang serve`, served on `/v1/images/generations` and `/v1/videos`. The engine still decides every flag spelling; the modality decides the invocation and is immutable after creation. A diffusion server implements no API key (the endpoint is protected by walls alone) and refuses `served_model_name`, `max_model_len` and `memory_fraction`, so those are refused by field name.
 	Modality ModelParseResultModality `json:"modality"`
 	ModelId  string                   `json:"model_id"`
 
@@ -4729,7 +4742,7 @@ type ModelParseResult struct {
 // ModelParseResultEngine defines model for ModelParseResult.Engine.
 type ModelParseResultEngine string
 
-// ModelParseResultModality Serving modality (ADR-083). `text` is the engine's own server; `omni` is its omni sibling (vLLM-Omni, SGLang-Omni) for speech, audio, image and video models. The engine still decides every flag spelling; the modality decides the invocation, requires an explicit `image`, and is immutable after creation.
+// ModelParseResultModality Serving modality (ADR-083, ADR-084). `text` is the engine's own server; `omni` is its omni sibling (vLLM-Omni, SGLang-Omni) for speech, audio, image and video models, and requires an explicit `image`; `diffusion` (SGLang only) is SGLang-Diffusion — image and video generation behind the same `sglang serve`, served on `/v1/images/generations` and `/v1/videos`. The engine still decides every flag spelling; the modality decides the invocation and is immutable after creation. A diffusion server implements no API key (the endpoint is protected by walls alone) and refuses `served_model_name`, `max_model_len` and `memory_fraction`, so those are refused by field name.
 type ModelParseResultModality string
 
 // ModelUpdate Engine, server and published port are immutable. Changes take effect at the next start (ADR-080 §5).

@@ -244,13 +244,19 @@ func ModelInferenceConfig(m store.Model) (inference.Config, error) {
 // host IPC or explicit shm, ulimits, shared HF cache, published LAN port,
 // the API key on the engine's own flag — and a readiness budget in minutes.
 func (h *ModelRun) provision(ctx context.Context, rt dockerruntime.Runtime, row store.GetModelByIDRow, modelUUID string, jobID int64) error {
-	apiKey, err := h.Keyring.Decrypt("models", "api_key_enc", modelUUID, row.Model.ApiKeyEnc)
-	if err != nil {
-		return err
-	}
 	cfg, err := ModelInferenceConfig(row.Model)
 	if err != nil {
 		return err
+	}
+	// A diffusion model carries no key: its server implements none, and the
+	// column is NULL by CHECK (ADR-084 §4). The renderer would drop the flag
+	// anyway; not decrypting is what keeps the job honest about it.
+	var apiKey []byte
+	if !inference.Unauthenticated(cfg.Engine, cfg.Modality) {
+		apiKey, err = h.Keyring.Decrypt("models", "api_key_enc", modelUUID, row.Model.ApiKeyEnc)
+		if err != nil {
+			return err
+		}
 	}
 	server, err := h.Store.GetServerByID(ctx, row.Model.ServerID)
 	if err != nil {

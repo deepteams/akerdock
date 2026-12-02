@@ -8,6 +8,16 @@ import (
 
 func fullConfig(engine Engine) Config { return fullConfigFor(engine, ModalityText) }
 
+// diffusionConfig is the diffusion runtime's full configuration: the knobs
+// its server refuses are absent, because the API refuses them upstream.
+func diffusionConfig() Config {
+	return Config{
+		Engine: EngineSGLang, Modality: ModalityDiffusion, ModelID: "black-forest-labs/FLUX.1-dev",
+		Quantization: "fp8", TensorParallel: 2,
+		Flags: []Flag{{Name: "--num-gpus", Value: "2"}, {Name: "--warmup-mode", Value: "server"}},
+	}
+}
+
 func fullConfigFor(engine Engine, modality Modality) Config {
 	return Config{
 		Engine: engine, Modality: modality, ModelID: "meta-llama/Llama-3.1-8B-Instruct",
@@ -293,20 +303,28 @@ func TestOmniRuntimeContract(t *testing.T) {
 		}
 	})
 
-	t.Run("the round-trip is the identity over the four pairs", func(t *testing.T) {
-		for _, engine := range []Engine{EngineVLLM, EngineSGLang} {
-			for _, modality := range []Modality{ModalityText, ModalityOmni} {
-				cfg := fullConfigFor(engine, modality)
-				res, err := Parse(HumanCommand(cfg, "sk-secret"))
-				if err != nil {
-					t.Fatalf("%s/%s: %v", engine, modality, err)
-				}
-				if !reflect.DeepEqual(res.Config, cfg) {
-					t.Fatalf("%s/%s drifted:\n got %+v\nwant %+v", engine, modality, res.Config, cfg)
-				}
-				if len(res.Notices) != 3 {
-					t.Fatalf("%s/%s: managed flags owe their notices, got %v", engine, modality, res.Notices)
-				}
+	t.Run("the round-trip is the identity over the five runtimes", func(t *testing.T) {
+		configs := []Config{
+			fullConfigFor(EngineVLLM, ModalityText), fullConfigFor(EngineVLLM, ModalityOmni),
+			fullConfigFor(EngineSGLang, ModalityText), fullConfigFor(EngineSGLang, ModalityOmni),
+			diffusionConfig(),
+		}
+		for _, cfg := range configs {
+			engine, modality := cfg.Engine, cfg.Modality
+			res, err := Parse(HumanCommand(cfg, "sk-secret"))
+			if err != nil {
+				t.Fatalf("%s/%s: %v", engine, modality, err)
+			}
+			if !reflect.DeepEqual(res.Config, cfg) {
+				t.Fatalf("%s/%s drifted:\n got %+v\nwant %+v", engine, modality, res.Config, cfg)
+			}
+			// --host, --port and — where the server checks one — --api-key.
+			want := 3
+			if Unauthenticated(engine, modality) {
+				want = 2
+			}
+			if len(res.Notices) != want {
+				t.Fatalf("%s/%s: managed flags owe their notices, got %v", engine, modality, res.Notices)
 			}
 		}
 	})
@@ -374,4 +392,97 @@ func TestRuntimeTableAnswers(t *testing.T) {
 	if ImageRequired("nonsense", "nonsense") {
 		t.Fatal("an unknown pair must fall back on the text default, not require an image")
 	}
+	if ImageRequired(EngineSGLang, ModalityDiffusion) {
+		t.Fatal("the pinned SGLang image ships the diffusion extra: the default stands")
+	}
+	if Supported(EngineVLLM, ModalityDiffusion) || !Supported(EngineSGLang, ModalityDiffusion) || Supported(EngineSGLang, "video") {
+		t.Fatal("diffusion is a cell of the SGLang row only")
+	}
+}
+
+// The diffusion runtime (ADR-084): the same `sglang serve`, dispatched by a
+// marker, to a server that checks no key and refuses the knobs it does not
+// know — so the renderer never emits them, whatever the row says.
+func TestDiffusionRuntimeContract(t *testing.T) {
+	t.Run("the container command is keyless and carries the marker", func(t *testing.T) {
+		cmd := ContainerCommand(diffusionConfig(), "sk-key")
+		want := "sglang serve --model-path black-forest-labs/FLUX.1-dev --model-type diffusion --host 0.0.0.0 --port 8000 --quantization fp8 --tp-size 2 --num-gpus 2 --warmup-mode server"
+		if got := strings.Join(cmd, " "); got != want {
+			t.Fatalf("cmd = %s\nwant  %s", got, want)
+		}
+		if human := HumanCommand(diffusionConfig(), "sk-key"); human != want {
+			t.Fatalf("human = %s", human)
+		}
+	})
+
+	t.Run("a row carrying a refused knob does not render it", func(t *testing.T) {
+		cfg := fullConfigFor(EngineSGLang, ModalityDiffusion)
+		joined := strings.Join(Args(cfg, "sk-key"), " ")
+		for _, refused := range []string{"--api-key", "--served-model-name", "--context-length", "--mem-fraction-static"} {
+			if strings.Contains(joined, refused) {
+				t.Fatalf("%s reached a server that dies on it:\n%s", refused, joined)
+			}
+		}
+		if !strings.Contains(joined, "--tp-size 2") || !strings.Contains(joined, "--quantization awq") {
+			t.Fatalf("the knobs the diffusion server does accept must stay:\n%s", joined)
+		}
+		if got := Refuses(EngineSGLang, ModalityDiffusion); !reflect.DeepEqual(got, []string{KnobServedModelName, KnobMaxModelLen, KnobMemoryFraction}) {
+			t.Fatalf("refuses = %v", got)
+		}
+		if Refuses(EngineSGLang, ModalityText) != nil || Unauthenticated(EngineSGLang, ModalityOmni) {
+			t.Fatal("the other runtimes accept every knob and check a key")
+		}
+	})
+
+	t.Run("the marker is reserved in tier 2 and consumed on import", func(t *testing.T) {
+		if err := ValidateFlags([]Flag{{Name: DiffusionMarker, Value: "diffusion"}}); err == nil {
+			t.Fatal("--model-type must be refused in tier 2: it is the modality")
+		}
+		res, err := Parse("sglang serve --model-path Qwen/Qwen-Image --model-type diffusion --port 30010 --num-gpus 1")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if res.Config.Engine != EngineSGLang || res.Config.Modality != ModalityDiffusion || res.Config.ModelID != "Qwen/Qwen-Image" {
+			t.Fatalf("config = %+v", res.Config)
+		}
+		if len(res.Config.Flags) != 1 || res.Config.Flags[0].Name != "--num-gpus" {
+			t.Fatalf("the marker leaked into tier 2: %+v", res.Config.Flags)
+		}
+		if len(res.Notices) != 1 || !strings.Contains(res.Notices[0], "--port") {
+			t.Fatalf("notices = %v", res.Notices)
+		}
+		// The default dispatch, spelled out, is dropped with a notice — not
+		// turned into a modality the table has no cell for.
+		res, err = Parse("sglang serve --model-path org/m --model-type auto")
+		if err != nil || res.Config.Modality != ModalityText || len(res.Notices) != 1 {
+			t.Fatalf("config = %+v notices = %v err = %v", res.Config, res.Notices, err)
+		}
+		found := false
+		for _, n := range ReservedFlagNames() {
+			if n == DiffusionMarker {
+				found = true
+			}
+		}
+		if !found {
+			t.Fatal("the marker must be documented among the reserved names")
+		}
+	})
+
+	t.Run("a diffusion-only spelling names the runtime when nothing else does", func(t *testing.T) {
+		res, err := Parse("sglang serve --model-path Qwen/Qwen-Image --ulysses-degree 2")
+		if err != nil || res.Config.Modality != ModalityDiffusion || res.Config.Engine != EngineSGLang {
+			t.Fatalf("config = %+v err = %v", res.Config, err)
+		}
+		// Without an invocation the spelling also decides the engine.
+		res, err = Parse("--model-path Qwen/Qwen-Image --num-gpus 1")
+		if err != nil || res.Config.Modality != ModalityDiffusion || res.Config.Engine != EngineSGLang {
+			t.Fatalf("config = %+v err = %v", res.Config, err)
+		}
+		// The modern opener alone stays text: auto-detection is upstream's,
+		// the form's field is the operator's.
+		res, err = Parse("sglang serve --model-path Qwen/Qwen-Image")
+		if err != nil || res.Config.Modality != ModalityText {
+			t.Fatalf("config = %+v err = %v", res.Config, err)
+		}
+	})
 }

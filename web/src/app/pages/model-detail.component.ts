@@ -62,8 +62,8 @@ function splitDomains(raw: string): string[] {
           </a>
           <h1>{{ mo.name }}</h1>
           <span class="akd-badge akd-badge--accent akd-badge--mono">{{ mo.engine }}</span>
-          @if (mo.modality === 'omni') {
-            <span class="akd-badge akd-badge--mono">omni</span>
+          @if (mo.modality !== 'text') {
+            <span class="akd-badge akd-badge--mono">{{ mo.modality }}</span>
           }
           <akd-status-badge domain="resource" [state]="mo.status" />
           <akd-status-badge domain="resource" [state]="mo.observed_status ?? 'unknown'" />
@@ -164,7 +164,12 @@ function splitDomains(raw: string): string[] {
                 </span>
               </div>
               <div class="row">
-                @if (apiKey(); as key) {
+                @if (mo.modality === 'diffusion') {
+                  <span class="akd-muted">
+                    No API key: the diffusion server implements none (ADR-084). Put a wall in front
+                    of the endpoint before exposing it.
+                  </span>
+                } @else if (apiKey(); as key) {
                   <code class="akd-mono">{{ key }}</code>
                   <button
                     class="akd-iconbtn"
@@ -262,34 +267,36 @@ function splitDomains(raw: string): string[] {
                       [disabled]="busy()"
                     />
                   </div>
-                  <div class="akd-field">
-                    <label class="akd-field__label" for="md-maxlen">Max model len</label>
-                    <input
-                      id="md-maxlen"
-                      name="maxModelLen"
-                      class="akd-input"
-                      type="number"
-                      min="1"
-                      placeholder="auto"
-                      [(ngModel)]="maxModelLen"
-                      [disabled]="busy()"
-                    />
-                  </div>
-                  <div class="akd-field">
-                    <label class="akd-field__label" for="md-mem">Memory fraction</label>
-                    <input
-                      id="md-mem"
-                      name="memoryFraction"
-                      class="akd-input"
-                      type="number"
-                      step="0.01"
-                      min="0.01"
-                      max="1"
-                      placeholder="engine default"
-                      [(ngModel)]="memoryFraction"
-                      [disabled]="busy()"
-                    />
-                  </div>
+                  @if (mo.modality !== 'diffusion') {
+                    <div class="akd-field">
+                      <label class="akd-field__label" for="md-maxlen">Max model len</label>
+                      <input
+                        id="md-maxlen"
+                        name="maxModelLen"
+                        class="akd-input"
+                        type="number"
+                        min="1"
+                        placeholder="auto"
+                        [(ngModel)]="maxModelLen"
+                        [disabled]="busy()"
+                      />
+                    </div>
+                    <div class="akd-field">
+                      <label class="akd-field__label" for="md-mem">Memory fraction</label>
+                      <input
+                        id="md-mem"
+                        name="memoryFraction"
+                        class="akd-input"
+                        type="number"
+                        step="0.01"
+                        min="0.01"
+                        max="1"
+                        placeholder="engine default"
+                        [(ngModel)]="memoryFraction"
+                        [disabled]="busy()"
+                      />
+                    </div>
+                  }
                   <div class="akd-field">
                     <label class="akd-field__label" for="md-tp">Tensor parallel</label>
                     <input
@@ -831,7 +838,7 @@ export class ModelDetailComponent {
     this.error.set(null);
     try {
       const creds = await this.api.client().getModelCredentials(this.uuid);
-      this.apiKey.set(creds.api_key);
+      this.apiKey.set(creds.api_key ?? null);
     } catch (err) {
       this.error.set(ApiService.describe(err));
     }

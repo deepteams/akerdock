@@ -734,8 +734,9 @@ func (ns NullInferenceEngine) Value() (driver.Value, error) {
 type InferenceModality string
 
 const (
-	InferenceModalityText InferenceModality = "text"
-	InferenceModalityOmni InferenceModality = "omni"
+	InferenceModalityText      InferenceModality = "text"
+	InferenceModalityOmni      InferenceModality = "omni"
+	InferenceModalityDiffusion InferenceModality = "diffusion"
 )
 
 func (e *InferenceModality) Scan(src interface{}) error {

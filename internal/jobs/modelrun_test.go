@@ -445,3 +445,41 @@ func TestModelOmniRuntimeInTheContainer(t *testing.T) {
 		}
 	})
 }
+
+// The diffusion runtime in the container (ADR-084): the pinned image, the
+// dispatch marker, and no key — decrypted or rendered.
+func TestModelDiffusionRuntimeInTheContainer(t *testing.T) {
+	previous := modelReadyBudget
+	modelReadyBudget = time.Second
+	t.Cleanup(func() { modelReadyBudget = previous })
+
+	diffusion := store.Model{Engine: store.InferenceEngineSglang, Modality: store.InferenceModalityDiffusion}
+	if got := ModelImage(diffusion, "arm64"); got != DefaultSGLangImageARM64 {
+		t.Fatalf("diffusion default = %q, want the pinned SGLang image (it ships sglang[diffusion])", got)
+	}
+
+	h, row, rt, _ := modelrunFixture(t, store.InferenceEngineSglang, nil)
+	row.Model.Modality = store.InferenceModalityDiffusion
+	row.Model.ModelID = "black-forest-labs/FLUX.1-dev"
+	row.Model.ApiKeyEnc = nil // NULL by CHECK
+	frac := 0.8
+	row.Model.MemoryFraction = &frac // a stray value must not reach the server
+	var config *container.Config
+	rt.ContainerCreateFn = func(_ context.Context, c *container.Config, _ *container.HostConfig, _ *network.NetworkingConfig, _ *ocispec.Platform, _ string) (container.CreateResponse, error) {
+		config = c
+		return container.CreateResponse{}, nil
+	}
+	if err := h.provision(context.Background(), rt, row, jobFixtureUUID, 1); err != nil {
+		t.Fatal(err)
+	}
+	joined := strings.Join(config.Cmd, " ")
+	if !strings.HasPrefix(joined, "sglang serve --model-path black-forest-labs/FLUX.1-dev --model-type diffusion --host 0.0.0.0 --port 8000") {
+		t.Fatalf("cmd = %s", joined)
+	}
+	if strings.Contains(joined, "--api-key") || strings.Contains(joined, "--mem-fraction-static") {
+		t.Fatalf("a flag the diffusion server refuses reached it: %s", joined)
+	}
+	if config.Image != DefaultSGLangImage && config.Image != DefaultSGLangImageARM64 {
+		t.Fatalf("image = %q, want the pinned default", config.Image)
+	}
+}

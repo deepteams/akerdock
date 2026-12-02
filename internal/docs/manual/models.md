@@ -47,13 +47,15 @@ the exact line the container will run, by the same code that runs it.
 On the model's page the command is shown masked, copy-ready; export → paste back is
 guaranteed to reproduce the same configuration.
 
-## Text or omni
+## Text, omni or diffusion
 
 **Modality** is the second choice, beside the engine. `text` is the engine's own server, the
 default, and what you want for an LLM. `omni` is its sibling for speech, audio, image and
 video models — vLLM-Omni beside vLLM, SGLang-Omni beside SGLang — the runtimes that serve
 `MiniMaxAI/MiniMax-Music3`, `Qwen3-TTS` or `Qwen-Image` on `/v1/audio/speech` and
-`/v1/images/generations` instead of `/v1/chat/completions`.
+`/v1/images/generations` instead of `/v1/chat/completions`. `diffusion` is SGLang's image and
+video generation server — FLUX, Qwen-Image, Wan — on `/v1/images/generations` and
+`/v1/videos`; see below.
 
 The engine still decides how every parameter is spelled: an omni SGLang model gets
 `--mem-fraction-static` and `--context-length`, an omni vLLM model `--gpu-memory-utilization`
@@ -68,6 +70,27 @@ so the field is not optional there and creation refuses without it. Build it fro
 runtime's own installation instructions and pin it — a `:dev` tag moves under you.
 
 The modality, like the engine, the server and the port, is fixed at creation.
+
+### Diffusion
+
+Pick **SGLang** and **Diffusion**: the platform starts `sglang serve --model-path <id>
+--model-type diffusion` on the pinned SGLang image, which already ships the diffusion
+dependencies — no extra package, no custom image, the upstream `pip install` at boot is not
+needed. Three things differ from a text model, because the diffusion server is a different
+program that refuses flags it does not know:
+
+- **No API key.** The diffusion server implements no authentication, so none is generated,
+  the credentials show `null`, and the command is shown complete. The endpoint answers on the
+  server's LAN address only until you attach a domain — and when you do, put a wall in front
+  of it: that is the only protection.
+- **No served name, max model len or memory fraction.** The form hides them; the API refuses
+  them by field name. Quantization, tensor parallel and the flag list stay.
+- **The GPU is counted whole**: with no fraction declared, the placement guard counts the
+  engine default, which is what these models take.
+
+A pasted `sglang serve … --model-type diffusion` fills the modality; a diffusion-only flag
+such as `--num-gpus` or `--ulysses-degree` does too. A bare `sglang serve --model-path …` is
+read as text — set the field yourself.
 
 > **Note** — One model is one container. The multi-process topologies these runtimes
 > document (`--stage-id`, `--headless`, a separate router) coordinate several servers and are

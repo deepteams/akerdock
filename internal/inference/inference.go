@@ -25,22 +25,40 @@ const (
 	EngineSGLang Engine = "sglang"
 )
 
-// Modality is the second, orthogonal axis (ADR-083): the engine decides the
-// flag VOCABULARY, the modality decides which program is started. vLLM-Omni
-// is a plugin of vLLM and spells every knob the vLLM way; SGLang-Omni is a
-// separate package that spells them the SGLang way.
+// Modality is the second, orthogonal axis (ADR-083, extended by ADR-084):
+// the engine decides the flag VOCABULARY, the modality decides which program
+// is started — and, since ADR-084, which of the platform-managed knobs that
+// program accepts. vLLM-Omni is a plugin of vLLM and spells every knob the
+// vLLM way; SGLang-Omni is a separate package that spells them the SGLang
+// way; SGLang-Diffusion is a second server behind the same `sglang serve`,
+// with a vocabulary of its own.
 type Modality string
 
-// The two modalities, exactly as the enum spells them.
+// The modalities, exactly as the enum spells them.
 const (
-	ModalityText Modality = "text"
-	ModalityOmni Modality = "omni"
+	ModalityText      Modality = "text"
+	ModalityOmni      Modality = "omni"
+	ModalityDiffusion Modality = "diffusion"
 )
 
 // OmniMarker activates vLLM's omni path on the very `vllm serve` its
 // official image entrypoints — which is why the vLLM half needs no
 // invocation of its own (ADR-083 §2).
 const OmniMarker = "--omni"
+
+// DiffusionMarker is `sglang serve`'s dispatch override: it sends the model
+// to the diffusion server without the Hub round-trip the auto-detection
+// needs — a round-trip that fails CLOSED onto the LLM server offline, where
+// a diffusion model then dies on flags it never asked for (ADR-084 §2).
+const DiffusionMarker = "--model-type"
+
+// The typed knobs a runtime may refuse, by their API field name — the
+// handler refuses them by that name, the renderer omits them (ADR-084 §3).
+const (
+	KnobServedModelName = "served_model_name"
+	KnobMaxModelLen     = "max_model_len"
+	KnobMemoryFraction  = "memory_fraction"
+)
 
 // runtime is one cell of the (engine, modality) table: everything that
 // depends on the PAIR rather than on the engine alone.
@@ -50,9 +68,17 @@ type runtime struct {
 	Invocation []string
 	// HumanPrefix is what the copy-ready command opens with.
 	HumanPrefix string
-	// Marker is a flag the invocation needs and the form does not carry as
-	// a knob — vLLM's `--omni`. Empty for everything else.
-	Marker string
+	// Marker is the argv the invocation needs and the form does not carry
+	// as a knob — vLLM's `--omni`, SGLang's `--model-type diffusion`. Empty
+	// for everything else.
+	Marker []string
+	// Refuses lists the typed knobs this runtime's server does not accept
+	// (Knob… constants): refused at the API by field name, never rendered.
+	Refuses []string
+	// Unauthenticated marks a server that implements no `--api-key`: the
+	// platform generates no key, renders none, and the endpoint is
+	// protected by walls alone (ADR-084 §4).
+	Unauthenticated bool
 	// HealthPath is the readiness signal. Named per runtime because an omni
 	// surface serves /v1/audio/speech, not /v1/chat/completions, and the
 	// only endpoint the four agree on is this one (ADR-083 §5).
@@ -68,10 +94,17 @@ type runtime struct {
 // image). SGLang text is the `sglang serve` CLI upstream now recommends —
 // the pinned image ships it — and the module spelling it replaced
 // (`python3 -m sglang.launch_server`) is still accepted on import.
+//
+// SGLang-Diffusion (ADR-084) is the same `sglang serve` dispatching to a
+// second server whose argument parser REFUSES what it does not know: no
+// `--api-key`, no `--served-model-name`, no `--mem-fraction-static`, no
+// `--context-length`. The pinned image ships it (`sglang[all]` includes
+// `sglang[diffusion]`), so the default image stands. vLLM has no diffusion
+// cell: its image and video models are served by vLLM-Omni, i.e. `omni`.
 var runtimes = map[Engine]map[Modality]runtime{
 	EngineVLLM: {
 		ModalityText: {HumanPrefix: "vllm serve", HealthPath: "/health"},
-		ModalityOmni: {HumanPrefix: "vllm serve", Marker: OmniMarker, HealthPath: "/health", ImageRequired: true},
+		ModalityOmni: {HumanPrefix: "vllm serve", Marker: []string{OmniMarker}, HealthPath: "/health", ImageRequired: true},
 	},
 	EngineSGLang: {
 		ModalityText: {
@@ -82,7 +115,44 @@ var runtimes = map[Engine]map[Modality]runtime{
 			Invocation:  []string{"sgl-omni", "serve"},
 			HumanPrefix: "sgl-omni serve", HealthPath: "/health", ImageRequired: true,
 		},
+		ModalityDiffusion: {
+			Invocation:  []string{"sglang", "serve"},
+			HumanPrefix: "sglang serve", HealthPath: "/health",
+			Marker:          []string{DiffusionMarker, string(ModalityDiffusion)},
+			Refuses:         []string{KnobServedModelName, KnobMaxModelLen, KnobMemoryFraction},
+			Unauthenticated: true,
+		},
 	},
+}
+
+// Supported reports whether the pair is a cell of the table — the API's
+// question at creation, since RuntimeFor deliberately falls back rather
+// than fail (a stored row must always render).
+func Supported(engine Engine, modality Modality) bool {
+	_, ok := runtimes[engine][modality]
+	return ok
+}
+
+// Refuses lists the typed knobs the pair's server does not accept, by API
+// field name — empty for every runtime but SGLang-Diffusion today.
+func Refuses(engine Engine, modality Modality) []string {
+	return RuntimeFor(engine, modality).Refuses
+}
+
+// Unauthenticated reports whether the pair's server implements no API key
+// at all (ADR-084 §4).
+func Unauthenticated(engine Engine, modality Modality) bool {
+	return RuntimeFor(engine, modality).Unauthenticated
+}
+
+// refuses is the renderer's own lookup.
+func (rt runtime) refuses(knob string) bool {
+	for _, k := range rt.Refuses {
+		if k == knob {
+			return true
+		}
+	}
+	return false
 }
 
 // RuntimeFor resolves the pair, defaulting the way the column does: an
@@ -170,9 +240,23 @@ var tier1Flags = map[string]string{
 
 // markerFlags are invocation markers the form carries as a field: they are
 // refused in tier 2 like a tier-1 spelling, and a pasted command carrying
-// one sets the field instead of keeping the flag (ADR-083 §3).
-var markerFlags = map[string]Modality{
-	OmniMarker: ModalityOmni,
+// one sets the field instead of keeping the flag (ADR-083 §3, ADR-084 §2).
+// A valued marker sets the field only for its value: `--model-type llm` or
+// `auto` is the default dispatch and drops with a notice.
+var markerFlags = map[string]struct {
+	Value    string
+	Modality Modality
+}{
+	OmniMarker:      {"", ModalityOmni},
+	DiffusionMarker: {string(ModalityDiffusion), ModalityDiffusion},
+}
+
+// diffusionFlags are spellings only the diffusion server knows: a pasted
+// command carrying one and no marker is a diffusion model, the way
+// `--chunked-prefill-size` is an SGLang one (ADR-084 §2).
+var diffusionFlags = map[string]bool{
+	"--num-gpus": true, "--ulysses-degree": true, "--ring-degree": true,
+	"--warmup-mode": true, "--text-encoder-cpu-offload": true, "--pin-cpu-memory": true,
 }
 
 // ReservedFlagError names the refused flag and why — the message the API
@@ -219,25 +303,27 @@ func modelRef(engine Engine, modelID string) []string {
 
 // Args renders the argv AFTER the invocation — flags only, deterministic:
 // tier 1 in a fixed order, then tier 2 in the operator's order. This is THE
-// renderer (ADR-080 §3bis): container, export and diff all read it.
+// renderer (ADR-080 §3bis): container, export and diff all read it. A knob
+// the runtime refuses is not rendered even if the row carries one — the API
+// refuses it upstream, and a server that dies on an unknown flag is worse
+// than a knob silently ignored (ADR-084 §3).
 func Args(cfg Config, apiKey string) []string {
+	rt := RuntimeFor(cfg.Engine, cfg.Modality)
 	args := modelRef(cfg.Engine, cfg.ModelID)
 	// The modality marker rides with the model it qualifies, before the
 	// platform-managed flags (ADR-083 §2).
-	if marker := RuntimeFor(cfg.Engine, cfg.Modality).Marker; marker != "" {
-		args = append(args, marker)
-	}
+	args = append(args, rt.Marker...)
 	args = append(args, "--host", "0.0.0.0", "--port", strconv.Itoa(ContainerPort))
-	if apiKey != "" {
+	if apiKey != "" && !rt.Unauthenticated {
 		args = append(args, "--api-key", apiKey)
 	}
-	if cfg.ServedModelName != "" {
+	if cfg.ServedModelName != "" && !rt.refuses(KnobServedModelName) {
 		args = append(args, "--served-model-name", cfg.ServedModelName)
 	}
 	if cfg.Quantization != "" {
 		args = append(args, "--quantization", cfg.Quantization)
 	}
-	if cfg.MaxModelLen > 0 {
+	if cfg.MaxModelLen > 0 && !rt.refuses(KnobMaxModelLen) {
 		if cfg.Engine == EngineSGLang {
 			args = append(args, "--context-length", strconv.Itoa(cfg.MaxModelLen))
 		} else {
@@ -251,7 +337,7 @@ func Args(cfg Config, apiKey string) []string {
 			args = append(args, "--tensor-parallel-size", strconv.Itoa(cfg.TensorParallel))
 		}
 	}
-	if cfg.MemoryFraction > 0 {
+	if cfg.MemoryFraction > 0 && !rt.refuses(KnobMemoryFraction) {
 		frac := strconv.FormatFloat(cfg.MemoryFraction, 'f', -1, 64)
 		if cfg.Engine == EngineSGLang {
 			args = append(args, "--mem-fraction-static", frac)
@@ -356,10 +442,15 @@ func Parse(input string) (ParseResult, error) {
 			}
 			continue
 		}
-		if modality, ok := markerFlags[name]; ok {
+		if marker, ok := markerFlags[name]; ok {
 			// A marker is meaning the form has a field for: it is consumed,
-			// not dropped, and never lands in tier 2 (ADR-083 §3).
-			res.Config.Modality = modality
+			// not dropped, and never lands in tier 2 (ADR-083 §3). A valued
+			// one at another value is the default dispatch, spelled out.
+			if marker.Value == "" || value == marker.Value {
+				res.Config.Modality = marker.Modality
+			} else {
+				res.Notices = append(res.Notices, fmt.Sprintf("%s %s dropped: it is the default dispatch", name, value))
+			}
 			continue
 		}
 		if why, ok := reservedFlags[name]; ok {
@@ -373,7 +464,7 @@ func Parse(input string) (ParseResult, error) {
 		res.Config.Engine = guessEngine(res.Config)
 	}
 	if res.Config.Modality == "" {
-		res.Config.Modality = ModalityText
+		res.Config.Modality = guessModality(res.Config)
 	}
 	if res.Config.ModelID == "" {
 		return ParseResult{}, fmt.Errorf("no model in the command (--model, --model-path, or vllm serve's positional form)")
@@ -427,7 +518,8 @@ func (c *Config) setTier1(field, name, value string) error {
 // stripInvocation removes a recognized human/legacy invocation prefix and
 // reports the runtime it names. An empty modality means the prefix does not
 // decide it — vLLM's does not, since omni rides on the same `vllm serve`
-// behind the `--omni` marker the loop above consumes.
+// behind the `--omni` marker the loop above consumes; nor does `sglang
+// serve`, which dispatches to text or diffusion behind `--model-type`.
 func stripInvocation(tokens []string) ([]string, Engine, Modality) {
 	joined := strings.Join(tokens, " ")
 	for _, p := range []struct {
@@ -441,7 +533,7 @@ func stripInvocation(tokens []string) ([]string, Engine, Modality) {
 		// vLLM-Omni's own CLI: the platform renders the marker form, but the
 		// ecosystem trades in both and a paste must not care.
 		{"vllm-omni serve", EngineVLLM, ModalityOmni},
-		{"sglang serve", EngineSGLang, ModalityText},
+		{"sglang serve", EngineSGLang, ""},
 		// The module spelling `sglang serve` replaced: every playbook older
 		// than the CLI still opens with it.
 		{"python3 -m sglang.launch_server", EngineSGLang, ModalityText},
@@ -460,11 +552,25 @@ func stripInvocation(tokens []string) ([]string, Engine, Modality) {
 // spellings unique to SGLang win, vLLM is the ecosystem default otherwise.
 func guessEngine(cfg Config) Engine {
 	for _, f := range cfg.Flags {
-		if strings.HasPrefix(f.Name, "--schedule-") || f.Name == "--chunked-prefill-size" {
+		if strings.HasPrefix(f.Name, "--schedule-") || f.Name == "--chunked-prefill-size" || diffusionFlags[f.Name] {
 			return EngineSGLang
 		}
 	}
 	return EngineVLLM
+}
+
+// guessModality decides when neither the invocation nor a marker named one:
+// a spelling only the diffusion server knows makes an SGLang command a
+// diffusion one; text is the column's default otherwise.
+func guessModality(cfg Config) Modality {
+	if cfg.Engine == EngineSGLang {
+		for _, f := range cfg.Flags {
+			if diffusionFlags[f.Name] {
+				return ModalityDiffusion
+			}
+		}
+	}
+	return ModalityText
 }
 
 // shellSplit tokenizes a command line with POSIX-ish quoting — enough for
